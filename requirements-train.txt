@@ -1,0 +1,7 @@
+# for Colab / Kaggle only (GPU)
+transformers==4.46.3
+peft==0.13.2
+trl==0.12.2
+bitsandbytes
+datasets
+accelerate
