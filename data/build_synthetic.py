@@ -17,7 +17,7 @@ from backend.prompt import SYSTEM, build_prompt
 from backend.schema import Question
 from backend.utils import chunk_text, extract_json
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")   # if "model not found", pick a Flash model in AI Studio
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")   # change if it says quota exceeded or not found
 PER_ARTICLE = 2
 SLEEP = 4
 TEST_FRACTION = 0.15  # whole articles held out, so test passages are never seen in training
@@ -61,7 +61,14 @@ def fetch_article(title):
 
 def passages_for(title):
     text = re.sub(r"==+[^=]+==+", "", fetch_article(title))
-    ps = [p for p in chunk_text(text, max_words=200) if 100 <= len(p.split()) <= 260]
+    paras = [p.strip() for p in text.split("\n") if len(p.split()) >= 15]   # Wikipedia uses single line breaks
+    ps, cur = [], []
+    for p in paras:
+        cur.append(p)
+        if sum(len(x.split()) for x in cur) >= 130:
+            ps.append(" ".join(cur))
+            cur = []
+    ps = [p for p in ps if 100 <= len(p.split()) <= 260]
     random.Random(title).shuffle(ps)
     return ps[:PER_ARTICLE]
 
@@ -97,6 +104,9 @@ def ask_teacher(client, prompt):
             return resp.text
         except Exception as e:
             msg = str(e)
+            if "PerDay" in msg or "limit: 0" in msg:
+                print("  Daily quota for this model is used up. Try another model name or wait until tomorrow.")
+                return None
             if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "503" in msg:
                 wait = 20 * (attempt + 1)
                 print(f"  rate limited, waiting {wait}s")
@@ -127,7 +137,7 @@ def main(client=None):
             continue
         for i, p in enumerate(ps):
             tasks.append({"pid": f"{title}-{i}", "title": title, "passage": p, "slots": make_slots(f"{title}-{i}")})
-    print("passages:", len(tasks), "already done:", len(done))
+    print("model:", MODEL, "| passages:", len(tasks), "| already done:", len(done))
 
     with open(RAW, "a") as out:
         for n, t in enumerate(tasks):
