@@ -11,7 +11,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from trl import SFTConfig, SFTTrainer
 
 BASE = "Qwen/Qwen2.5-1.5B-Instruct"
-TRAIN_FILES = ["data/processed/sciq_train.jsonl"]   # add your synthetic files here
+TRAIN_FILES = ["data/processed/sciq_train.jsonl", "data/processed/synthetic_train.jsonl"]
 
 tok = AutoTokenizer.from_pretrained(BASE)
 rows = [json.loads(l) for f in TRAIN_FILES for l in open(f)]

@@ -1,8 +1,6 @@
 """Make medium/hard training data with Gemini (the "teacher") from Wikipedia passages.
-Run in Kaggle (internet ON, secret GEMINI_API_KEY added):
-    !pip install -q google-genai
-    !python data/build_synthetic.py
-It saves progress after every example. If it stops (rate limit, session end), run it again: it resumes.
+FAST version: one Gemini call writes 4 questions for one passage (about 120 calls, ~10 min).
+Saves progress after every call. If it stops, run it again and it resumes.
 Wikipedia text is CC BY-SA. Questions are AI-generated. Say both in your README.
 """
 import json
@@ -20,8 +18,8 @@ from backend.schema import Question
 from backend.utils import chunk_text, extract_json
 
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")   # if "model not found", pick a Flash model in AI Studio
-PER_ARTICLE = 12
-SLEEP = 6            # seconds between calls (free tier limits)
+PER_ARTICLE = 3
+SLEEP = 4
 TEST_FRACTION = 0.15  # whole articles held out, so test passages are never seen in training
 OUT_DIR = "data/processed"
 RAW = f"{OUT_DIR}/synthetic_raw.jsonl"
@@ -38,11 +36,9 @@ TITLES = [
     "Probability theory", "Linear algebra", "Calculus", "Statistics", "Cryptography",
 ]
 
-DIFF_GUIDE = {
-    "easy": "Easy = recall of a fact stated directly in the passage.",
-    "medium": "Medium = needs understanding: explain, compare, or apply an idea from the passage.",
-    "hard": "Hard = needs analysis: reason about causes, consequences or trade-offs using the passage.",
-}
+DIFF_GUIDE = ("Easy = recall of a fact stated in the passage. "
+              "Medium = needs understanding: explain, compare or apply an idea. "
+              "Hard = needs analysis: reason about causes, consequences or trade-offs.")
 
 
 def get_key():
@@ -63,12 +59,31 @@ def fetch_article(title):
     return page.get("extract", "")
 
 
-def passages_for(title, rng):
-    text = fetch_article(title)
-    text = re.sub(r"==+[^=]+==+", "", text)          # remove section headings
+def passages_for(title):
+    text = re.sub(r"==+[^=]+==+", "", fetch_article(title))
     ps = [p for p in chunk_text(text, max_words=200) if 100 <= len(p.split()) <= 260]
-    rng.shuffle(ps)
+    random.Random(title).shuffle(ps)
     return ps[:PER_ARTICLE]
+
+
+def make_slots(seed):
+    r = random.Random(seed)
+    return [("mcq", "easy"), ("mcq", "medium"), ("mcq", "hard"),
+            ("descriptive", r.choice(["medium", "hard"]))]
+
+
+def teacher_prompt(passage, slots):
+    lines = "\n".join(f"{i + 1}. type={t}, difficulty={d}" for i, (t, d) in enumerate(slots))
+    return (
+        f"Passage:\n{passage}\n\n"
+        f"Write {len(slots)} different exam questions using only the passage, in this order:\n{lines}\n"
+        f"{DIFF_GUIDE}\n"
+        "For mcq: exactly 4 options, no letters like A) in front, and the answer copied exactly from the options. "
+        "For descriptive: options must be null and the answer is a model answer in 2-4 sentences.\n"
+        'Reply with JSON only: {"questions":[{"type":"mcq or descriptive","question":"...",'
+        '"options":["...","...","...","..."] or null,"answer":"...","explanation":"one sentence",'
+        '"difficulty":"easy or medium or hard"}]}'
+    )
 
 
 def ask_teacher(client, prompt):
@@ -92,57 +107,54 @@ def ask_teacher(client, prompt):
     return None
 
 
-def main():
-    from google import genai
-    client = genai.Client(api_key=get_key())
-    rng = random.Random(42)
+def main(client=None):
+    if client is None:
+        from google import genai
+        client = genai.Client(api_key=get_key())
     os.makedirs(OUT_DIR, exist_ok=True)
 
     done = set()
     if os.path.exists(RAW):
         for line in open(RAW):
-            done.add(json.loads(line)["id"])
+            done.add(json.loads(line)["pid"])
 
     tasks = []
     for title in TITLES:
         try:
-            ps = passages_for(title, random.Random(title))
+            ps = passages_for(title)
         except Exception as e:
             print("skip", title, e)
             continue
         for i, p in enumerate(ps):
-            r = random.Random(f"{title}-{i}")
-            qtype = "mcq" if r.random() < 0.6 else "descriptive"
-            diff = r.choice(["easy", "medium", "medium", "hard", "hard"])
-            tasks.append({"id": f"{title}-{i}", "title": title, "passage": p, "qtype": qtype, "diff": diff})
-    print("tasks:", len(tasks), "already done:", len(done))
+            tasks.append({"pid": f"{title}-{i}", "title": title, "passage": p, "slots": make_slots(f"{title}-{i}")})
+    print("passages:", len(tasks), "already done:", len(done))
 
     with open(RAW, "a") as out:
         for n, t in enumerate(tasks):
-            if t["id"] in done:
+            if t["pid"] in done:
                 continue
-            prompt = build_prompt(t["passage"], t["qtype"], t["diff"], t["title"]) + "\n" + DIFF_GUIDE[t["diff"]]
-            raw = ask_teacher(client, prompt)
+            raw = ask_teacher(client, teacher_prompt(t["passage"], t["slots"]))
             time.sleep(SLEEP)
-            if not raw:
+            data = extract_json(raw) if raw else None
+            if not data:
+                print(f"[{n}] no usable reply")
                 continue
-            data = extract_json(raw)
-            try:
-                q = Question(**data["questions"][0])
-                assert q.type == t["qtype"] and q.difficulty == t["diff"]
-                q.topic = t["title"]
-            except Exception:
-                print(f"[{n}] rejected")
-                continue
-            row = {"id": t["id"], "title": t["title"],
-                   "system": SYSTEM,
-                   "prompt": build_prompt(t["passage"], t["qtype"], t["diff"], t["title"]),
-                   "completion": json.dumps({"questions": [q.model_dump()]})}
-            out.write(json.dumps(row) + "\n")
+            kept = 0
+            for (qtype, diff), item in zip(t["slots"], data.get("questions", [])):
+                try:
+                    item["topic"] = t["title"]
+                    q = Question(**item)
+                    assert q.type == qtype and q.difficulty == diff
+                except Exception:
+                    continue
+                row = {"pid": t["pid"], "title": t["title"], "system": SYSTEM,
+                       "prompt": build_prompt(t["passage"], qtype, diff, t["title"]),
+                       "completion": json.dumps({"questions": [q.model_dump()]})}
+                out.write(json.dumps(row) + "\n")
+                kept += 1
             out.flush()
-            print(f"[{n}/{len(tasks)}] ok {t['title']} {t['qtype']} {t['diff']}")
+            print(f"[{n + 1}/{len(tasks)}] {t['title']}: kept {kept}/4")
 
-    # split by article
     rows = [json.loads(l) for l in open(RAW)]
     titles = sorted({r["title"] for r in rows})
     random.Random(7).shuffle(titles)
