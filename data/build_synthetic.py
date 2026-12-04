@@ -1,5 +1,5 @@
 """Make medium/hard training data with Gemini (the "teacher") from Wikipedia passages.
-FAST version: one Gemini call writes 4 questions for one passage (about 120 calls, ~10 min).
+SMALL version: one Gemini call writes 4 questions (1 MCQ + 3 descriptive) for one passage. About 80 calls.
 Saves progress after every call. If it stops, run it again and it resumes.
 Wikipedia text is CC BY-SA. Questions are AI-generated. Say both in your README.
 """
@@ -18,7 +18,7 @@ from backend.schema import Question
 from backend.utils import chunk_text, extract_json
 
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")   # if "model not found", pick a Flash model in AI Studio
-PER_ARTICLE = 3
+PER_ARTICLE = 2
 SLEEP = 4
 TEST_FRACTION = 0.15  # whole articles held out, so test passages are never seen in training
 OUT_DIR = "data/processed"
@@ -68,8 +68,8 @@ def passages_for(title):
 
 def make_slots(seed):
     r = random.Random(seed)
-    return [("mcq", "easy"), ("mcq", "medium"), ("mcq", "hard"),
-            ("descriptive", r.choice(["medium", "hard"]))]
+    return [("mcq", r.choice(["medium", "hard"])), ("descriptive", "easy"),
+            ("descriptive", "medium"), ("descriptive", "hard")]
 
 
 def teacher_prompt(passage, slots):
@@ -166,9 +166,10 @@ def main(client=None):
             for r in part:
                 f.write(json.dumps({k: r[k] for k in ("system", "prompt", "completion")}) + "\n")
     with open(f"{OUT_DIR}/test_all.jsonl", "w") as f:
-        for p in [f"{OUT_DIR}/sciq_test.jsonl", f"{OUT_DIR}/synthetic_test.jsonl"]:
-            for line in open(p):
-                f.write(line)
+        for p in [f"{OUT_DIR}/sciq_test.jsonl", f"{OUT_DIR}/race_test.jsonl", f"{OUT_DIR}/synthetic_test.jsonl"]:
+            if os.path.exists(p):
+                for line in open(p):
+                    f.write(line)
     print("synthetic train", len(train), "test", len(test), "| test_all.jsonl written")
 
 
