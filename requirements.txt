@@ -1,8 +1,13 @@
 fastapi
-uvicorn
-pydantic
+uvicorn[standard]
+pydantic>=2
 pypdf
 python-docx
+python-multipart
 requests
 streamlit
-llama-cpp-python
+torch
+transformers>=4.45,<5
+peft
+accelerate
+safetensors

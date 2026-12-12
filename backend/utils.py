@@ -11,18 +11,21 @@ def pdf_to_text(data: bytes) -> str:
 
 
 def chunk_text(text: str, max_words: int = 220) -> List[str]:
-    """Simple chunker: split on blank lines, then pack paragraphs up to max_words."""
+    """Split text into chunks, including paragraphs longer than max_words."""
     paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
-    chunks, cur, n = [], [], 0
-    for p in paras:
-        w = len(p.split())
-        if cur and n + w > max_words:
-            chunks.append(" ".join(cur))
-            cur, n = [], 0
-        cur.append(p)
-        n += w
-    if cur:
-        chunks.append(" ".join(cur))
+    chunks, current, current_count = [], [], 0
+    for paragraph in paras:
+        words = paragraph.split()
+        pieces = [" ".join(words[i:i + max_words]) for i in range(0, len(words), max_words)]
+        for piece in pieces:
+            piece_count = len(piece.split())
+            if current and current_count + piece_count > max_words:
+                chunks.append(" ".join(current))
+                current, current_count = [], 0
+            current.append(piece)
+            current_count += piece_count
+    if current:
+        chunks.append(" ".join(current))
     return chunks
 
 
