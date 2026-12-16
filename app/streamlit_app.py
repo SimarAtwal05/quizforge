@@ -468,17 +468,27 @@ if generate_clicked:
             st.balloons()
 
         except requests.HTTPError as exc:
-            detail = (
-                exc.response.text
-                if exc.response is not None
-                else str(exc)
-            )
-            st.error(f"Backend error: {detail}")
+            response = exc.response
 
-        except requests.ConnectionError:
             st.error(
-                "Cannot connect to the backend. "
-                "Start FastAPI in a separate terminal."
+                f"Backend HTTP error: {response.status_code if response else 'Unknown'}"
+                )
+
+            if response is not None:
+                st.code(
+                    f"URL: {response.url}\n"
+                    f"Status: {response.status_code}\n"
+                    f"Response: {response.text[:3000]!r}",
+                    language="text"
+                    )
+            else:
+                st.exception(exc)
+
+        except requests.ConnectionError as exc:
+            st.error("Cannot connect to QuizForge backend.")
+            st.code(
+                f"Backend URL: {API}\nError: {exc}",
+                language="text"
             )
 
         except requests.Timeout:
