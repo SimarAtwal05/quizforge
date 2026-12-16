@@ -11,3 +11,4 @@ transformers>=4.45,<5
 peft
 accelerate
 safetensors
+huggingface_hub
