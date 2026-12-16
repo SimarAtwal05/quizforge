@@ -15,7 +15,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from .prompt import SYSTEM, build_prompt
 from .schema import Question
 from .utils import chunk_text, extract_json, is_duplicate
-
+from huggingface_hub import snapshot_download
 
 # --------------------------------------------------
 # CONFIGURATION
@@ -37,6 +37,13 @@ def resolve_path(env_name, default):
 
     return path.resolve()
 
+
+HF_REPO_ID = os.getenv(
+    "HF_REPO_ID",
+    "Simar05/quizforge-adapter"
+)
+
+HF_TOKEN = os.getenv("HF_TOKEN")
 
 ADAPTER_PATH = resolve_path(
     "ADAPTER_PATH",
@@ -75,17 +82,20 @@ def _get_model():
     The model is loaded only once per backend process.
     """
 
-    global _tokenizer, _model
+    global _tokenizer, _model, ADAPTER_PATH
 
     if _model is not None:
         return _tokenizer, _model
 
     if not ADAPTER_PATH.is_dir():
-        raise FileNotFoundError(
-            f"Adapter folder not found: {ADAPTER_PATH}\n"
-            "Place your trained adapter inside "
-            "models/quizforge-adapter/"
+        print("Downloading QuizForge LoRA adapter...")
+
+        downloaded_path = snapshot_download(
+            repo_id=HF_REPO_ID,
+            token=HF_TOKEN
         )
+
+        ADAPTER_PATH = Path(downloaded_path)
 
     required_files = [
         "adapter_config.json",
@@ -95,7 +105,7 @@ def _get_model():
     for filename in required_files:
         if not (ADAPTER_PATH / filename).is_file():
             raise FileNotFoundError(
-                f"Missing adapter file: {ADAPTER_PATH / filename}"
+                f"Missing adapter file: {filename}"
             )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -135,10 +145,6 @@ def _get_model():
         torch_dtype=dtype,
         low_cpu_mem_usage=True,
         device_map="auto",
-        max_memory={
-            0: "3.2GiB",
-            "cpu": "8GiB"
-        }
     )
 
     print("\nLoading fine-tuned LoRA adapter...")
